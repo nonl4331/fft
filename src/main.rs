@@ -1,7 +1,16 @@
 use eframe::egui;
-use egui_plot::{HoverPosition, Legend, Line, Plot, PlotPoints};
+use egui_plot::{HoverPosition, Legend, Line, Plot, PlotPoint, PlotPoints};
+
+use std::f64::consts::TAU;
 
 fn main() -> eframe::Result {
+    let into_fmt = |x: &[f64], y: &[f64]| -> Vec<PlotPoint> {
+        x.iter()
+            .cloned()
+            .zip(y.iter().cloned())
+            .map(|(x, y)| PlotPoint::new(x, y))
+            .collect()
+    };
     /*let mut reader = hound::WavReader::open("sound1.wav").unwrap();
     let samples: Vec<_> = reader
         .samples::<i16>()
@@ -16,35 +25,26 @@ fn main() -> eframe::Result {
     const N: usize = 10000;
     let domain = 30.0;
     let x: Vec<f64> = (0..N).map(|i| i as f64 / N as f64 * domain).collect();
+    //let y: Vec<f64> = x.iter().map(|x| (TAU * x / 5.0).sin()).collect();
     let y: Vec<f64> = x
         .iter()
-        .map(|x| (5.0 * x).sin() + (3.0 * x).sin())
-        .collect();
-    let points: Vec<[f64; 2]> = x
-        .iter()
-        .cloned()
-        .zip(y.iter().cloned())
-        .map(|(x, y)| [x, y])
+        .map(|x| (TAU * x * 5.0).sin() + (TAU * x * 2.0).cos())
         .collect();
 
     // DFT
-    let dt = domain / N as f64;
-    let freq_domain = 10.0;
-    let f: Vec<f64> = (0..N).map(|i| i as f64 / N as f64 * freq_domain).collect();
-    // use entire time domain
-    let gf: Vec<f64> = f.iter().cloned().map(|f| {
-        points.iter().cloned().map(|[t, gt]| gt * (std::f64::consts::TAU * f * t).cos() * dt).sum::<f64>()
-    }).collect();
-    let gfi: Vec<f64> = f.iter().cloned().map(|f| {
-        points.iter().cloned().map(|[t, gt]| gt * (-std::f64::consts::TAU * f * t).sin() * dt).sum::<f64>()
-    }).collect();
+    let f: Vec<_> = (0..N).into_iter().map(|k| k as f64 / domain).collect();
+    let gf = dft_r(&y);
+    let gfi = dft_i(&y);
 
-
-
-    let freq = f.iter().cloned().zip(gf.iter().cloned()).map(|(x, y)| [x, y]).collect();
-    let freqi = f.iter().cloned().zip(gfi.iter().cloned()).map(|(x, y)| [x, y]).collect();
-    let gfm = gf.into_iter().zip(gfi).map(|(r, i)| (r*r + i*i).sqrt());
-    let freqm = f.into_iter().zip(gfm).map(|(x, y)| [x, y]).collect();
+    let points = into_fmt(&x, &y);
+    let freq = into_fmt(&f, &gf);
+    let freqi = into_fmt(&f, &gfi);
+    let gfm: Vec<_> = gf
+        .into_iter()
+        .zip(gfi)
+        .map(|(r, i)| (r * r + i * i).sqrt())
+        .collect();
+    let freqm = into_fmt(&f, &gfm);
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_resizable(true),
@@ -57,15 +57,54 @@ fn main() -> eframe::Result {
     )
 }
 
+fn dft_r(i: &[f64]) -> Vec<f64> {
+    let n = i.len();
+    let inv_n = 1.0 / n as f64;
+    let mut out = Vec::new();
+    for k in 0..n {
+        let mut s = 0.0;
+        for (t, it) in i.iter().enumerate() {
+            let e = (TAU * k as f64 * inv_n * t as f64).cos();
+            s += it * e;
+        }
+        out.push(s);
+    }
+    out
+}
+
+fn dft_i(i: &[f64]) -> Vec<f64> {
+    let n = i.len();
+    let inv_n = 1.0 / n as f64;
+    let mut out = Vec::new();
+    for k in 0..n {
+        let mut s = 0.0;
+        for (t, it) in i.iter().enumerate() {
+            s += it * (-TAU * k as f64 * inv_n * t as f64).sin();
+        }
+        out.push(s);
+    }
+    out
+}
+
 struct App {
-    points: Vec<[f64; 2]>,
-    freq: Vec<[f64; 2]>,
-    freqi: Vec<[f64; 2]>,
-    freqm: Vec<[f64; 2]>,
+    points: Vec<PlotPoint>,
+    freq: Vec<PlotPoint>,
+    freqi: Vec<PlotPoint>,
+    freqm: Vec<PlotPoint>,
 }
 impl App {
-    pub fn new(points: Vec<[f64; 2]>, freq: Vec<[f64; 2]>, freqi: Vec<[f64; 2]>, freqm: Vec<[f64; 2]>) -> Self {
-        Self { points, freq, freqi, freqm  }
+    pub fn new(
+        points: Vec<PlotPoint>,
+        freq: Vec<PlotPoint>,
+        freqi: Vec<PlotPoint>,
+        freqm: Vec<PlotPoint>,
+    ) -> Self {
+        Self {
+            points,
+            freq,
+            freqi,
+            freqm,
+        }
     }
 }
 
@@ -73,23 +112,27 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         egui::CentralPanel::default().show(ui, |ui| {
             let label_formatter = |pos: &HoverPosition| match pos {
-                HoverPosition::NearDataPoint { position, .. } => Some(format!("({:.2}, {:.2})", position.x, position.y)),
+                HoverPosition::NearDataPoint { position, .. } => {
+                    Some(format!("({:.2}, {:.2})", position.x, position.y))
+                }
                 _ => None,
             };
             ui.columns(2, |cols| {
                 cols[0].label("raw signal");
-                Plot::new("sound").label_formatter(label_formatter).show(&mut cols[0], |plot_ui| {
-                    plot_ui.line(Line::new(
-                        "some line",
-                        PlotPoints::from(self.points.clone()),
-                    ))
-                });
+                Plot::new("sound")
+                    .label_formatter(label_formatter)
+                    .show(&mut cols[0], |plot_ui| {
+                        plot_ui.line(Line::new("some line", PlotPoints::Borrowed(&self.points)))
+                    });
                 cols[1].label("DFT");
-                Plot::new("sound2").label_formatter(label_formatter).legend(Legend::default()).show(&mut cols[1], |plot_ui| {
-                    plot_ui.line(Line::new("Real", PlotPoints::from(self.freq.clone())));
-                    plot_ui.line(Line::new("Imaginary", PlotPoints::from(self.freqi.clone())));
-                    plot_ui.line(Line::new("Magnitude", PlotPoints::from(self.freqm.clone())));
-                });
+                Plot::new("sound2")
+                    .label_formatter(label_formatter)
+                    .legend(Legend::default())
+                    .show(&mut cols[1], |plot_ui| {
+                        plot_ui.line(Line::new("Real", PlotPoints::Borrowed(&self.freq)));
+                        plot_ui.line(Line::new("Imaginary", PlotPoints::Borrowed(&self.freqi)));
+                        plot_ui.line(Line::new("Magnitude", PlotPoints::Borrowed(&self.freqm)));
+                    });
             });
         });
     }
